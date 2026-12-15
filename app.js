@@ -4,6 +4,7 @@ import { RUN_LABELS, TRANSLATION_LABELS, DOCUMENT_LABELS, documentKind, normaliz
   sourceLabel, publicationDateText, publicationMonthText, paperCollectionLabel, ABSTRACT_LABELS, abstractSourceHref, workflowAuditChecks } from './viewModel.js';
 import {loadWebsiteData} from './dataSource.js';
 import {renderOneSentence} from './one-sentence.js';
+import {renderAuthorBlock} from './author-block.js';
 
 const $ = (id) => document.getElementById(id);
 const node = (tag, text = '', className = '') => {
@@ -388,13 +389,7 @@ function renderPaper(paper) {
   }
   const translationState=node('p', `标题：${TRANSLATION_LABELS[paper.title_translation_status]} · 摘要：${TRANSLATION_LABELS[paper.abstract_translation_status]}`, 'meta paper-translation-state');
   const oldTitle = oldTranslation('title', paper); if (oldTitle) card.append(oldTitle);
-  const names = paper.authors.map((author) => author.name);
-  if (names.length > 4) {
-    const details = node('details', '', 'paper-authors');
-    details.append(node('summary', `作者：${names.slice(0, 4).join('；')} 等${names.length}位（展开全部）`), node('p', names.join('；'))); card.append(details);
-  } else card.append(node('p', `作者：${names.join('；') || '来源未提供作者'}`, 'paper-authors'));
-  if(paper.affiliations?.length){const details=node('details','','paper-affiliations');details.append(node('summary','作者机构（展开查看）'));
-    for(const a of paper.affiliations)details.append(node('p',`${a.author||'作者对应关系未明确'}：${a.affiliation}`));card.append(details);}
+  card.append(renderAuthorBlock(paper));
   if (paper.author_variants?.length > 1) {
     const details = node('details', '', 'author-variants');
     details.append(node('summary', '来源作者写法不同（展开对照）'),

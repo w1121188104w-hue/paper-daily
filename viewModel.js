@@ -103,7 +103,8 @@ export function filterPapers(papers, { journal = '', category = '', q = '', date
     const haystack = normalized([paper.title_original, paper.title_zh, paper.abstract_original, paper.abstract_zh,
       paper.doi, paper.journal_key, paper.journal_display_name, paper.journal_name, paper.journal_category_zh, paper.first_seen_date,
       paper.published_online_date, paper.published_print_date, paper.published_print_month, paper.publication_date, paper.publication_month, paper.publication_year,
-      ...paper.authors.map((author) => author.name),
+      ...paper.authors.flatMap(author => [author.name, ...(author.affiliations || [])]),
+      ...(paper.affiliations || []).map(unit => unit?.affiliation ?? unit),
       ...(paper.author_variants || []).flatMap((variant) => variant.names)].join(' '));
     return tokens.every((token) => haystack.includes(token));
   })

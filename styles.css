@@ -81,6 +81,8 @@ button, select, summary, .ghost-link { min-height: 44px; }
 .paper-card h3 { font-size: 1.125rem; line-height: 1.6; margin: 8px 0; }
 .paper-card .english-title { color: #425851; margin: 0 0 12px; line-height: 1.6; }
 .paper-card .summary { white-space: pre-wrap; font-size: 1rem; line-height: 1.8; }
+.paper-card .paper-abstract-heading + .summary { text-align: justify; text-align-last: start; }
+.paper-card .paper-abstract-heading + .summary:lang(en) { hyphens: auto; }
 .paper-tags { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .paper-tags .status-badge { font-size: .875rem; }
 .paper-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
@@ -96,7 +98,6 @@ button, select, summary, .ghost-link { min-height: 44px; }
 .classification-detail { margin: 8px 0; }
 .paper-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 16px; }
 .paper-actions a { overflow-wrap: anywhere; }
-.paper-authors { margin: 12px 0; font-size: .875rem; color: #425851; line-height: 1.7; }
 details > summary { cursor: pointer; padding: 9px 0; color: #0e5c57; }
 .disclosure-panel > summary { display: flex; align-items: center; gap: 10px; list-style: none; padding: 0; }
 .disclosure-panel > summary::-webkit-details-marker { display: none; }
