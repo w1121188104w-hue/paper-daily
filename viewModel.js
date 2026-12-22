@@ -93,19 +93,24 @@ function discoveryOrder(paper) {
   return { precise, time: precise ? at : validDay(paper.first_seen_date)
     ? Date.parse(`${paper.first_seen_date}T00:00:00+08:00`) : -Infinity };
 }
-export function filterPapers(papers, { journal = '', category = '', q = '', date = '', kind = 'all' } = {}) {
+// Browser snapshots replace paper objects on refresh. Mutable callers can omit the cache.
+export function filterPapers(papers, { journal = '', category = '', q = '', date = '', kind = 'all' } = {},searchText) {
   if (kind === 'administrative') kind = 'other'; // Old bookmarked URLs still work.
   const tokens = normalized(q).split(' ').filter(Boolean);
   return papers.filter((paper) => {
     if ((journal && paper.journal_key !== journal) || (category && paper.journal_category !== category) ||
         (date && paper.first_seen_date !== date) || (kind !== 'all' && documentKind(paper) !== kind)) return false;
     if (!tokens.length) return true;
-    const haystack = normalized([paper.title_original, paper.title_zh, paper.abstract_original, paper.abstract_zh,
+    let haystack=searchText?.get(paper);
+    if(haystack===undefined){
+      haystack = normalized([paper.title_original, paper.title_zh, paper.abstract_original, paper.abstract_zh,
       paper.doi, paper.journal_key, paper.journal_display_name, paper.journal_name, paper.journal_category_zh, paper.first_seen_date,
       paper.published_online_date, paper.published_print_date, paper.published_print_month, paper.publication_date, paper.publication_month, paper.publication_year,
       ...paper.authors.flatMap(author => [author.name, ...(author.affiliations || [])]),
       ...(paper.affiliations || []).map(unit => unit?.affiliation ?? unit),
       ...(paper.author_variants || []).flatMap((variant) => variant.names)].join(' '));
+      searchText?.set(paper,haystack);
+    }
     return tokens.every((token) => haystack.includes(token));
   })
     .map(paper => ({ paper, ...discoveryOrder(paper) }))
@@ -117,6 +122,7 @@ export function countsByDay(papers) {
   const counts = {}, seen = new Set();
   for (const paper of papers) {
     if (seen.has(paper.id)) continue;
+    if(!validDay(paper.first_seen_date))continue;
     seen.add(paper.id); counts[paper.first_seen_date] = (counts[paper.first_seen_date] || 0) + 1;
   }
   return counts;

@@ -1,8 +1,8 @@
 import { RUN_LABELS, TRANSLATION_LABELS, DOCUMENT_LABELS, documentKind, normalizeDocumentFilter, isMissingAbstract,
   beijingDay, validDay, validMonth, shiftMonth, monthCells,
   filterPapers, countsByDay, selectedJournalKeys, collectionStatusForDay, latestCollectionActivity, paperTitle, doiHref, pageHref,
-  sourceLabel, publicationDateText, publicationMonthText, paperCollectionLabel, ABSTRACT_LABELS, abstractSourceHref, workflowAuditChecks } from './viewModel.js';
-import {loadWebsiteData} from './dataSource.js';
+  sourceLabel, publicationDateText, publicationMonthText, paperCollectionLabel, ABSTRACT_LABELS, abstractSourceHref, workflowAuditChecks } from './viewModel.js?v=1.4.0';
+import {loadWebsiteData,readLocalSnapshot} from './dataSource.js?v=1.4.0';
 import {renderOneSentence} from './one-sentence.js';
 import {renderAuthorBlock} from './author-block.js';
 
@@ -23,6 +23,7 @@ const isPublishedPage = document.body.dataset.source === 'journals';
 let focusPreviewPaper=document.body.hasAttribute('data-ui-preview')&&location.hash==='#paperList';
 let today = beijingDay();
 const selectedDate = isDayPage ? params.get('date') : '';
+const searchText=new WeakMap();
 const state = { data: null, page: 1, month: validMonth(params.get('month')) ? params.get('month') : today.slice(0, 7),
   filters: { journal: params.get('journal') || '', category: params.get('category') || '',
     kind: normalizeDocumentFilter(params.get('kind')), q: (params.get('q') || '').slice(0, 500) },
@@ -52,7 +53,7 @@ function syncUrl() {
 
 function renderOverviewStats(data) {
   const grid=node('dl','','overview-stats');
-  for(const [label,value] of [['文献记录',data.papers.length],['期刊目录',data.local_rss.catalogs.length],
+  for(const [label,value] of [['文献记录',data.preview?.paper_count??data.papers.length],['期刊目录',data.preview?.catalog_count??data.local_rss.catalogs.length],
     ['待翻译',data.pending.paper_count],['待补摘要',data.enrichment.missing_abstracts]]) {
     const item=node('div','','overview-stat');item.append(node('dt',label),node('dd',Number(value).toLocaleString('zh-CN')));grid.append(item);
   }
@@ -66,7 +67,7 @@ function renderLocalStatus(data) {
   $('statusBadge').textContent=running?'本地处理中':job?.status==='complete'?'RSS 处理完成':job?'部分步骤待处理':'尚未请求 RSS';
   $('statusBadge').className='status-badge '+(running?'':job?.status==='complete'?'ready':'partial');
   $('statusText').textContent=(job?.stage||'从插件点击“请求 RSS”开始。')+
-    (latest?' 最近完成：'+timeText(latest.finished_at)+'；新增 '+latest.stats.added+' 条，更新 '+latest.stats.updated+' 条。':'');
+    (latest?' 最近完成：'+timeText(latest.finished_at)+'；本地入库 '+latest.stats.added+' 条，更新 '+latest.stats.updated+' 条。':'');
   renderOverviewStats(data);
   $('libraryMeta').append(node('p','待翻译共 '+data.pending.field_count+' 个字段；当前请求范围 '+rss.active_journals.length+' 刊。','meta'));
   if(Number.isInteger(job?.one_sentence_total))$('libraryMeta').append(node('p',`本轮研究要点：已完成 ${job.one_sentence_done||0} / ${job.one_sentence_total} 篇，待处理 ${job.one_sentence_failed||0} 篇。`,'meta'));
@@ -74,6 +75,7 @@ function renderLocalStatus(data) {
   $('attemptWarning').hidden=!(job?.errors?.length||failures.length);
   if(job?.errors?.length||failures.length) {
     $('attemptWarning').replaceChildren(node('span','部分步骤未完成，已保存内容保留。当前程序失败 '+failures.length+' 项。 '));
+    if(job?.retry?.article_coverage)$('attemptWarning').append(node('span',job.retry.article_coverage+' '));
     const link=node('a','查看程序失败目录');link.href='catalog.html?collection=failed&kind=all';$('attemptWarning').append(link);
   }
   if($('enrichmentStatus')) $('enrichmentStatus').textContent='待补摘要 '+data.enrichment.missing_abstracts+' 条；其他及已确认无摘要的记录不计入。';
@@ -126,6 +128,7 @@ function renderStatus() {
     renderOverviewStats(data);
     $('attemptWarning').hidden=true;
     if($('enrichmentStatus'))$('enrichmentStatus').textContent='待补摘要不含出版社已确认未提供摘要的记录。';
+    if(data.preview){$('workflowStatus').textContent='正在载入期刊目录…';return;}
     renderLocalCatalogs(data);return;
   }
   if(state.data.local_rss) {renderLocalStatus(state.data);return;}
@@ -292,7 +295,7 @@ function renderCatalogFilters({syncQuery=true}={}) {
     item.append(node('strong',journalLabel(c.journal_key)+' · '+c.label),node('span',c.paper_count+' 条记录','catalog-count'));
     if(c.collection==='issue') item.append(node('span',catalogFormalMonthText(c),'meta catalog-formal-month'));
     item.append(node('span',c.collection==='issue'?(c.status==='complete'?'已完成':'持续收录'):c.collection==='online'?'尚未归入正式卷期':'非研究文献及归属待定记录','meta'));
-    if(c.collection==='online'&&c.completeness_basis==='rss_returned_list') item.append(node('span','按 RSS 认定齐全 · 持续更新','meta'));
+    if(c.collection==='online'&&c.completeness_basis==='rss_returned_list') item.append(node('span',c.completeness==='partial'?'仍有记录待处理':'按 RSS 认定齐全 · 持续更新','meta'));
     if(c.baseline) item.append(node('span','起始卷期，不补历史缺项','meta'));
     return item;
   }));
@@ -345,9 +348,10 @@ function renderCatalogSummary(papers) {
 }
 
 function renderCalendar(papers) {
-  const counts = countsByDay(papers);
+  const counts = state.data.preview?.counts??countsByDay(papers);
+  const monthly=Object.entries(counts).reduce((n,[date,count])=>n+(date.startsWith(state.month)?count:0),0);
   $('monthTitle').textContent = `${state.month.slice(0, 4)}年 ${Number(state.month.slice(5))}月`;
-  $('calendarMeta').textContent = `今天 ${today}（北京）；${DOCUMENT_LABELS[state.filters.kind]}，本月匹配 ${papers.filter((paper) => paper.first_seen_date.startsWith(state.month)).length} 条。点击日期查看。`;
+  $('calendarMeta').textContent = `今天 ${today}（北京）；${DOCUMENT_LABELS[state.filters.kind]}，本月匹配 ${monthly} 条。点击日期查看。`;
   const cells = ['一', '二', '三', '四', '五', '六', '日'].map((label) => node('div', label, 'weekday'));
   for (const date of monthCells(state.month)) {
     if (!date) { const blank = node('div', '', 'day-cell empty'); blank.setAttribute('aria-hidden', 'true'); cells.push(blank); continue; }
@@ -378,7 +382,7 @@ function renderPaper(paper) {
   if(collection)tags.append(node('span',collection,'status-badge paper-collection'));
   if(state.data.journals.find(j=>j.key===paper.journal_key)?.collection_enabled===false)
     tags.append(node('span','已停止更新','status-badge collection-stopped'));
-  const discovery=node('time',validDay(paper.first_seen_date)?paper.first_seen_date:'日期未提供','status-badge paper-date');
+  const discovery=node('time',validDay(paper.first_seen_date)?paper.first_seen_date:paper.awaiting_publication?'待上线':'日期未提供','status-badge paper-date');
   if(validDay(paper.first_seen_date))discovery.setAttribute('datetime',paper.first_seen_date);
   discovery.setAttribute('aria-label','首次发现日期：'+discovery.textContent+'，北京时间');
   header.append(tags,discovery);card.append(header, node('h3', paperTitle(paper)));
@@ -429,7 +433,7 @@ function renderPaper(paper) {
   const oldAbstract = oldTranslation('abstract', paper); if (oldAbstract) card.append(oldAbstract);
   const date = (field) => paper.date_conflicts?.includes(field) ? '来源月份有冲突，待自动核实' : publicationDateText(paper[field], paper.date_sources?.[field]);
   const formal=Object.hasOwn(paper,'published_print_month')?`正式发表月份：${date('published_print_month')}`:`正式发表：${date('published_print_date')}`;
-  card.append(node('p', `首次发现：${paper.first_seen_date} · 在线发表：${date('published_online_date')} · ${formal}`, 'meta paper-dates'));
+  card.append(node('p', `首次发现：${paper.first_seen_date||(paper.awaiting_publication?'待上线':'日期未提供')} · 在线发表：${date('published_online_date')} · ${formal}`, 'meta paper-dates'));
   if (Object.hasOwn(paper, 'publication_month')) card.append(node('p', `发表月份：${publicationMonthText(paper)}`, 'meta'));
   else if (paper.publication_date) card.append(node('p', `来源通用发表月份：${date('publication_date')}`, 'meta'));
   const bibliographic = [paper.volume ? `卷 ${paper.volume}` : '', paper.issue ? `期 ${paper.issue}` : '', paper.pages ? `页 ${paper.pages}` : ''].filter(Boolean);
@@ -439,7 +443,7 @@ function renderPaper(paper) {
     const link = node('a', `DOI：${paper.doi}`, 'ghost-link'); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; actions.append(link);
   } else actions.append(node('span', '来源未提供可用 DOI', 'meta'));
   if (!isDayPage) {
-    const link = node('a', '查看发现当日', 'ghost-link'); link.href = pageHref('day.html', state.filters, { date: paper.first_seen_date }); actions.append(link);
+    const link = node('a', '查看发现当日', 'ghost-link'); link.href = pageHref('day.html', state.filters, { date: paper.first_seen_date }); if(validDay(paper.first_seen_date))actions.append(link);
   }
   if(!isCatalogPage&&paper.catalog_id) {
     const link=node('a','查看所属目录','ghost-link');
@@ -449,13 +453,14 @@ function renderPaper(paper) {
   card.append(actions,abstractState,translationState); return card;
 }
 
-function renderList(papers) {
-  const pageSize = 20, pageCount = Math.max(1, Math.ceil(papers.length / pageSize));
+function renderList(papers,keepCards=false) {
+  const total=state.data.preview?.total??papers.length;
+  const pageSize = 20, pageCount = Math.max(1, Math.ceil(total / pageSize));
   state.page = Math.min(state.page, pageCount);
-  $('listMeta').textContent = `找到 ${papers.length} 条${isCatalogPage?'当前目录内的':isDayPage ? '本日' : '全部日期的'}匹配记录（${DOCUMENT_LABELS[state.filters.kind]}）${papers.length ? `；第 ${state.page}/${pageCount} 页，每页最多 ${pageSize} 条` : ''}。`;
-  $('paperList').replaceChildren(...papers.slice((state.page - 1) * pageSize, state.page * pageSize).map(renderPaper));
+  $('listMeta').textContent = `找到 ${total} 条${isCatalogPage?'当前目录内的':isDayPage ? '本日' : '全部日期的'}匹配记录（${DOCUMENT_LABELS[state.filters.kind]}）${papers.length ? `；第 ${state.page}/${pageCount} 页，每页最多 ${pageSize} 条` : ''}。`;
+  if(!keepCards)$('paperList').replaceChildren(...papers.slice((state.page - 1) * pageSize, state.page * pageSize).map(renderPaper));
   if(focusPreviewPaper&&papers.length){focusPreviewPaper=false;requestAnimationFrame(()=>$('paperList').scrollIntoView({block:'start'}));}
-  if (!papers.length) $('paperList').append(node('p', isCatalogPage?'当前目录及筛选条件下没有记录。可清空搜索、选择全部文献，或切换目录。':!state.data.initialized ? (isStaticPage ? '尚无已发布的论文，请等待维护者完成首次采集。' : '尚未建立真实论文库。完成一次手动采集并保存后，在这里重新读取即可。') :
+  if (!papers.length&&!keepCards) $('paperList').append(node('p', isCatalogPage?'当前目录及筛选条件下没有记录。可清空搜索、选择全部文献，或切换目录。':!state.data.initialized ? (isStaticPage ? '尚无已发布的论文，请等待维护者完成首次采集。' : '尚未建立真实论文库。完成一次手动采集并保存后，在这里重新读取即可。') :
     '当前条件下没有记录。可切换文献类型、重置筛选或查看其他日期；没有匹配结果不表示当天已成功采集。', 'empty-state'));
   $('pagination').replaceChildren();
   if (pageCount > 1) {
@@ -465,12 +470,12 @@ function renderList(papers) {
       title.focus({ preventScroll: true }); title.scrollIntoView({ block: 'start' });
     };
     const previous = button('上一页', () => move(-1)), next = button('下一页', () => move(1));
-    previous.disabled = state.page === 1; next.disabled = state.page === pageCount;
+    previous.disabled = state.page === 1; next.disabled = !!state.data.preview||state.page === pageCount;
     $('pagination').append(previous, node('span', `${state.page} / ${pageCount}`), next);
   }
 }
 
-function render() {
+function render(keepCards=false) {
   if (!state.data) return;
   today = beijingDay();
   syncUrl();
@@ -478,7 +483,16 @@ function render() {
     $('dayTitle').textContent = '日期无效'; $('dayCoverage').textContent = '请从日历点击有效日期进入。';
     $('paperList').replaceChildren(); $('listMeta').textContent = '没有展示其他日期的论文。'; return;
   }
-  let papers = filterPapers(state.data.papers, { ...state.filters, date: isDayPage ? selectedDate : '' });
+  if(state.data.preview){
+    if(!homeFilter()){
+      $('calendarMeta').textContent='正在等待完整数据，加载后自动应用筛选。';
+      $('calendarGrid').replaceChildren();$('pagination').replaceChildren();$('paperList').replaceChildren();
+      $('listMeta').textContent='全库加载后将自动显示匹配记录。';
+      return;
+    }
+    renderCalendar(state.data.papers);renderList(state.data.papers);return;
+  }
+  let papers = filterPapers(state.data.papers, { ...state.filters, date: isDayPage ? selectedDate : '' },searchText);
   if(isCatalogPage) {
     if(state.catalog.collection==='failed') {renderFailures();return;}
     const ids=new Set(catalogChoices().map(c=>c.id));papers=papers.filter(p=>ids.has(p.catalog_id));
@@ -488,28 +502,65 @@ function render() {
     $('dayTitle').textContent = `${selectedDate} 论文详情`;
     const coverage = collectionStatusForDay(state.data, selectedDate, selectedJournalKeys(state.data.journals, state.filters));
     $('dayCoverage').textContent = `已保存记录显示：${selectedDate > today ? '未来日期' : coverage.label}；所选期刊 ${coverage.captured}/${coverage.total} 刊有官网采集证据，${coverage.complete}/${coverage.total} 刊 Crossref/OpenAlex 双源检查完成，${coverage.failed} 刊来源失败或不完整。采集状态不受搜索关键词或文献类型影响；论文条数按首次入库日期统计，零条不代表没有采集，目录完整性见核对结果。`;
-    if(state.data.publication) $('dayCoverage').textContent='已发布论文按首次发现日期归档；日期为空不代表出版社当天没有论文。';
+    if(state.data.publication) $('dayCoverage').textContent='新记录按本站首次上线日期归档，历史日期保留；日期为空不代表出版社当天没有论文。';
     else if(state.data.local_rss) $('dayCoverage').textContent='本地 RSS：'+coverage.label+'；本轮已接入的所选期刊 '+coverage.rss_checked+'/'+coverage.rss_total+' 刊完成请求。论文按首次发现日期归档。';
     document.title = `${selectedDate} 论文详情 · 经管顶刊`;
   } else renderCalendar(papers);
-  renderList(papers);
+  renderList(papers,keepCards);
 }
 
+let localTag=null,loadId=0,polling=false;
+const validSnapshot=data=>data?.schema_version===1&&Array.isArray(data.papers)&&Array.isArray(data.journals)&&Array.isArray(data.runs);
+let activeRead=null;
+const homeFilter=()=>!isDayPage&&!isCatalogPage&&!state.filters.q&&!state.filters.journal&&!state.filters.category&&state.filters.kind==='candidate';
+const loadNote=isPublishedPage?node('div','','delivery-note'):null;
+if(loadNote){
+  loadNote.setAttribute('role','status');
+  $('filters').before(loadNote);
+}
+function reportLoad(text,retry=false){
+  if(!loadNote)return;
+  loadNote.hidden=!text;
+  loadNote.replaceChildren(node('span',text));
+  if(retry)loadNote.append(button('重新加载',load));
+}
+function showHomepage(data){
+  if(!homeFilter()||(state.data&&!state.data.preview))return;
+  state.data=data;state.page=1;
+  for(const control of $('filters').elements)control.disabled=false;
+  renderStatus();renderFilters({syncQuery:!$('query').value});render();
+  reportLoad('首页已就绪，正在后台加载其余文献…');
+}
 async function load() {
-  $('reload').disabled = true;
-  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), isPublishedPage?60000:15000);
+  const id=++loadId;
+  activeRead?.abort();
+  $('reload').disabled=true;
+  const controller=activeRead=new AbortController();
+  const timer=setTimeout(()=>controller.abort(),isPublishedPage?180000:15000);
+  reportLoad(state.data?.preview?'正在重试加载其余文献…':homeFilter()?'正在读取日历和最新论文…':'正在读取文献…');
   try {
-    const data = await loadWebsiteData({split:isPublishedPage,signal:controller.signal});
-    if (data.schema_version !== 1 || !Array.isArray(data.papers) || !Array.isArray(data.journals) || !Array.isArray(data.runs)) throw new Error('Invalid data');
-    state.data = data;
-    state.page = 1;
-    for (const control of $('filters').elements) control.disabled = false;
-    renderStatus(); renderFilters(); render();
+    const snapshot=isPublishedPage?null:await readLocalSnapshot({signal:controller.signal});
+    const data=isPublishedPage?await loadWebsiteData({split:true,signal:controller.signal,refresh:id>1,
+      onHome:front=>{if(id===loadId)showHomepage(front);}}):snapshot.data;
+    if(id!==loadId)return;
+    if(!validSnapshot(data))throw new Error('Invalid data');
+    localTag=snapshot?.etag;
+    const keep=state.data?.preview&&homeFilter()&&state.data.publication.revision===data.publication.revision;
+    const typing=composingQuery||document.activeElement===$('query')||state.data?.preview;
+    state.data=data;state.page=1;
+    for(const control of $('filters').elements)control.disabled=false;
+    reportLoad('');
+    renderStatus();renderFilters({syncQuery:!typing});
+    render(keep);
   } catch {
-    $('statusBadge').textContent = '读取失败'; $('statusBadge').className = 'status-badge failed';
-    $('statusText').textContent = state.data ? '新数据读取失败；下方保留本页上次成功读取的内容，不是最新结果。请检查论文库或稍后重试。' :
-      (isStaticPage ? '网页数据暂时无法读取，请稍后重试或联系维护者；这不代表没有论文。' : '论文数据暂时无法读取或未通过校验。请通过本地只读预览打开页面，或检查论文库；这不代表没有论文。');
-  } finally { clearTimeout(timer); $('reload').disabled = false; }
+    if(id!==loadId)return;
+    const partial=state.data?.preview;
+    $('statusBadge').textContent=partial?'首页可读':'读取失败';
+    $('statusBadge').className='status-badge '+(partial?'partial':'failed');
+    const message=partial?'其余文献未加载完，日历和首页论文仍可阅读。':state.data?'刷新失败，保留上次读取的内容。':'论文数据暂时无法读取，请稍后重试。';
+    $('statusText').textContent=message;
+    reportLoad(message,true);
+  } finally {clearTimeout(timer);if(id===loadId)$('reload').disabled=false;}
 }
 
 for (const control of $('filters').elements) control.disabled = true;
@@ -552,14 +603,17 @@ load();
 
 // Refresh local results automatically without triggering collection or translation.
 if(!document.body.hasAttribute('data-ui-preview')&&!isPublishedPage&&(location.hostname==='127.0.0.1'||location.hostname==='localhost')) setInterval(async()=>{
-  if(document.hidden||composingQuery||document.activeElement===$('query'))return;
+  if(polling||$('reload').disabled||document.hidden||composingQuery||document.activeElement===$('query'))return;
+  const id=loadId;
+  polling=true;
   try{
-    const response=await fetch('./data.json',{cache:'no-store',signal:AbortSignal.timeout(5000)});
-    const next=await response.json();
-    if(next.schema_version===1&&next.snapshot_at!==state.data?.snapshot_at){
-      state.data=next;renderStatus();renderFilters();render();
-    }
-  }catch{}
+    const snapshot=await readLocalSnapshot({etag:localTag,signal:AbortSignal.timeout(5000)});
+    if(!snapshot||id!==loadId||!validSnapshot(snapshot.data))return;
+    if(!snapshot.etag&&snapshot.data.snapshot_at===state.data?.snapshot_at)return;
+    state.data=snapshot.data;localTag=snapshot.etag;
+    for(const control of $('filters').elements)control.disabled=false;
+    renderStatus();renderFilters();render();
+  }catch{}finally{polling=false;}
 },5000);
 
 // Publication status is separate from the unchanged local data.json contract.
@@ -570,6 +624,13 @@ if(!document.body.hasAttribute('data-ui-preview')&&!isPublishedPage) setInterval
     if(!response.ok)return;const publication=await response.json();
     let target=$('publicationStatus');
     if(!target){target=node('p','','meta');target.id='publicationStatus';$('statusText').after(target);}
-    target.textContent=publication.message||'';
+    target.textContent=[publication.collection_stage,publication.message].filter(Boolean).join(' · ');
+    const badge=$('statusBadge');
+    if(publication.collection_stage){
+      badge.dataset.live='yes';badge.textContent='本地处理中';badge.className='status-badge';
+    }else if(badge.dataset.live){
+      delete badge.dataset.live;
+      if(state.data)renderStatus();
+    }
   }catch{}
 },5000);

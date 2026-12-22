@@ -139,4 +139,7 @@ details > summary { cursor: pointer; padding: 9px 0; color: #0e5c57; }
   .paper-card { padding: 14px; }
   .filter-row label, .filter-row label.search-field, .filter-row label:has(#journal) { flex-basis: 100%; }
 }
+.delivery-note { display: flex; align-items: center; justify-content: space-between; gap: .75rem; margin: .25rem 0 .85rem; color: var(--muted, #426764); font-size: .9rem; line-height: 1.65; }
+.delivery-note[hidden] { display: none; }
+.delivery-note button { flex-shrink: 0; padding: .45rem .8rem; }
 @media (prefers-reduced-motion: reduce) { button, .day-cell { transition: none; } }
