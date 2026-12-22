@@ -2,7 +2,7 @@ import { RUN_LABELS, TRANSLATION_LABELS, DOCUMENT_LABELS, documentKind, normaliz
   beijingDay, validDay, validMonth, shiftMonth, monthCells,
   filterPapers, countsByDay, selectedJournalKeys, collectionStatusForDay, latestCollectionActivity, paperTitle, doiHref, pageHref,
   sourceLabel, publicationDateText, publicationMonthText, paperCollectionLabel, ABSTRACT_LABELS, abstractSourceHref, workflowAuditChecks } from './viewModel.js?v=1.4.0';
-import {loadWebsiteData,readLocalSnapshot} from './dataSource.js?v=1.4.0';
+import {loadWebsiteData,readLocalSnapshot} from './dataSource.js?v=1.4.0-r2';
 import {renderOneSentence} from './one-sentence.js';
 import {renderAuthorBlock} from './author-block.js';
 
@@ -16,26 +16,31 @@ const button = (label, action, className = 'secondary') => {
   const element = node('button', label, className); element.type = 'button';
   element.addEventListener('click', action); return element;
 };
-const params = new URLSearchParams(location.search), isDayPage = document.body.dataset.page === 'day';
-const isCatalogPage = document.body.dataset.page === 'catalog';
 const isStaticPage = document.body.dataset.delivery === 'static';
 const isPublishedPage = document.body.dataset.source === 'journals';
 let focusPreviewPaper=document.body.hasAttribute('data-ui-preview')&&location.hash==='#paperList';
 let today = beijingDay();
-const selectedDate = isDayPage ? params.get('date') : '';
 const searchText=new WeakMap();
-const state = { data: null, page: 1, month: validMonth(params.get('month')) ? params.get('month') : today.slice(0, 7),
-  filters: { journal: params.get('journal') || '', category: params.get('category') || '',
-    kind: normalizeDocumentFilter(params.get('kind')), q: (params.get('q') || '').slice(0, 500) },
-  catalog: { collection: ['issue','online','other','failed','all'].includes(params.get('collection')) ? params.get('collection') : 'issue',
-    year: params.get('year') || '', volume: params.get('volume') || '', catalog: params.get('catalog') || '',
-    failureStatus:['open','resolved','all'].includes(params.get('failureStatus'))?params.get('failureStatus'):'open',failureStage:params.get('failureStage')||'' } };
-if(isCatalogPage) {
-  if(isPublishedPage&&state.catalog.collection==='failed')state.catalog.collection='issue';
-  state.filters.category='';
-  if(state.catalog.collection==='other'&&!params.has('kind')) state.filters.kind='all';
-  if(['online','other','failed'].includes(state.catalog.collection)) {state.catalog.year='';state.catalog.volume='';}
+let state,isDayPage,isCatalogPage,selectedDate;
+function readLocation(data=null){
+  const params=new URLSearchParams(location.search);
+  isDayPage=document.body.dataset.page==='day';
+  isCatalogPage=document.body.dataset.page==='catalog';
+  selectedDate=isDayPage?params.get('date'):'';
+  state = { data, page: 1, month: validMonth(params.get('month')) ? params.get('month') : today.slice(0, 7),
+    filters: { journal: params.get('journal') || '', category: params.get('category') || '',
+      kind: normalizeDocumentFilter(params.get('kind')), q: (params.get('q') || '').slice(0, 500) },
+    catalog: { collection: ['issue','online','other','failed','all'].includes(params.get('collection')) ? params.get('collection') : 'issue',
+      year: params.get('year') || '', volume: params.get('volume') || '', catalog: params.get('catalog') || '',
+      failureStatus:['open','resolved','all'].includes(params.get('failureStatus'))?params.get('failureStatus'):'open',failureStage:params.get('failureStage')||'' } };
+  if(isCatalogPage) {
+    if(isPublishedPage&&state.catalog.collection==='failed')state.catalog.collection='issue';
+    state.filters.category='';
+    if(state.catalog.collection==='other'&&!params.has('kind')) state.filters.kind='all';
+    if(['online','other','failed'].includes(state.catalog.collection)) {state.catalog.year='';state.catalog.volume='';}
+  }
 }
+readLocation();
 const timeText = (value) => value ? `${new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai',
   dateStyle: 'medium', timeStyle: 'short', hour12: false }).format(new Date(value))}（北京时间）` : '暂无';
 
@@ -316,7 +321,7 @@ function renderFailures() {
   $('listMeta').textContent='匹配 '+rows.length+' 项故障记录'+(rows.length?'；第 '+state.page+'/'+pages+' 页':'')+'。同一文献可能有不同环节的故障记录。';
   $('paperList').replaceChildren(...rows.slice((state.page-1)*pageSize,state.page*pageSize).map(f=>{
     const card=node('article','','paper-card failure-card');
-    card.append(node('span',f.status==='open'?'当前失败':'已恢复','status-badge '+(f.status==='open'?'failed':'ready')),
+    card.append(node('span',f.status==='open'?'当前失败':f.status==='pending'?'待补采集':'已恢复','status-badge '+(f.status==='open'?'failed':f.status==='pending'?'partial':'ready')),
       node('h3',(f.journal_key?journalLabel(f.journal_key)+' · ':'')+(f.title_original||'整批任务（尚未识别具体文献）')),
       node('p','卡住的环节：'+f.stage_label),node('p',f.explanation,'notice'),node('p','错误代码：'+f.error_code,'meta'),
       node('p','首次失败：'+timeText(f.first_failed_at)+'；最近失败：'+timeText(f.last_failed_at)+'；失败记录 '+f.occurrences+' 次。','meta'));
@@ -511,13 +516,10 @@ function render(keepCards=false) {
 
 let localTag=null,loadId=0,polling=false;
 const validSnapshot=data=>data?.schema_version===1&&Array.isArray(data.papers)&&Array.isArray(data.journals)&&Array.isArray(data.runs);
-let activeRead=null;
+let activeRead=null,homepage=null,loading=false,loadFailed=false;
 const homeFilter=()=>!isDayPage&&!isCatalogPage&&!state.filters.q&&!state.filters.journal&&!state.filters.category&&state.filters.kind==='candidate';
 const loadNote=isPublishedPage?node('div','','delivery-note'):null;
-if(loadNote){
-  loadNote.setAttribute('role','status');
-  $('filters').before(loadNote);
-}
+if(loadNote)loadNote.setAttribute('role','status');
 function reportLoad(text,retry=false){
   if(!loadNote)return;
   loadNote.hidden=!text;
@@ -525,6 +527,7 @@ function reportLoad(text,retry=false){
   if(retry)loadNote.append(button('重新加载',load));
 }
 function showHomepage(data){
+  homepage=data;
   if(!homeFilter()||(state.data&&!state.data.preview))return;
   state.data=data;state.page=1;
   for(const control of $('filters').elements)control.disabled=false;
@@ -533,6 +536,7 @@ function showHomepage(data){
 }
 async function load() {
   const id=++loadId;
+  loading=true;loadFailed=false;
   activeRead?.abort();
   $('reload').disabled=true;
   const controller=activeRead=new AbortController();
@@ -547,23 +551,27 @@ async function load() {
     localTag=snapshot?.etag;
     const keep=state.data?.preview&&homeFilter()&&state.data.publication.revision===data.publication.revision;
     const typing=composingQuery||document.activeElement===$('query')||state.data?.preview;
-    state.data=data;state.page=1;
+    state.data=data;state.page=1;homepage=null;
     for(const control of $('filters').elements)control.disabled=false;
     reportLoad('');
     renderStatus();renderFilters({syncQuery:!typing});
     render(keep);
   } catch {
     if(id!==loadId)return;
-    const partial=state.data?.preview;
-    $('statusBadge').textContent=partial?'首页可读':'读取失败';
-    $('statusBadge').className='status-badge '+(partial?'partial':'failed');
-    const message=partial?'其余文献未加载完，日历和首页论文仍可阅读。':state.data?'刷新失败，保留上次读取的内容。':'论文数据暂时无法读取，请稍后重试。';
-    $('statusText').textContent=message;
-    reportLoad(message,true);
-  } finally {clearTimeout(timer);if(id===loadId)$('reload').disabled=false;}
+    loadFailed=true;
+    showReadError();
+  } finally {clearTimeout(timer);if(id===loadId){loading=false;$('reload').disabled=false;}}
+}
+function showReadError(){
+  const partial=state.data?.preview;
+  $('statusBadge').textContent=partial?'首页可读':'读取失败';
+  $('statusBadge').className='status-badge '+(partial?'partial':'failed');
+  const message=partial?'其余文献未加载完，日历和首页论文仍可阅读。':state.data?'刷新失败，保留上次读取的内容。':'论文数据暂时无法读取，请稍后重试。';
+  $('statusText').textContent=message;
+  reportLoad(message,true);
+  if(!state.data)$('listMeta').textContent=message;
 }
 
-for (const control of $('filters').elements) control.disabled = true;
 let searchTimer, composingQuery = false;
 const applyFilters = ({ preserveQuery = false } = {}) => {
   if (!state.data) return;
@@ -573,32 +581,99 @@ const applyFilters = ({ preserveQuery = false } = {}) => {
   state.filters.kind = normalizeDocumentFilter($('kind').value);
   renderFilters({ syncQuery: !preserveQuery }); render();
 };
-$('filters').addEventListener('submit', (event) => { event.preventDefault(); applyFilters(); });
-const scheduleSearch = () => {
-  clearTimeout(searchTimer);
-  if (!composingQuery) searchTimer = setTimeout(() => applyFilters({ preserveQuery: true }), 180);
-};
-// Do not overwrite an in-progress query: this preserves spaces, caret and IME composition.
-$('query').addEventListener('compositionstart', () => { composingQuery = true; clearTimeout(searchTimer); });
-$('query').addEventListener('compositionend', () => { composingQuery = false; scheduleSearch(); });
-$('query').addEventListener('input', scheduleSearch);
-for (const id of ['journal', 'category', 'kind']) $(id)?.addEventListener('change', applyFilters);
-$('reset').addEventListener('click', () => { clearTimeout(searchTimer); state.filters = { journal: '', category: '', kind: 'candidate', q: '' }; state.page = 1;
-  if(isCatalogPage) {state.catalog.collection='issue';state.catalog.failureStatus='open';state.catalog.failureStage='';clearCatalogLocation();}renderFilters(); render(); });
-$('reload').addEventListener('click', load);
-if(isCatalogPage) for(const id of ['collection','year','volume','catalog','failureStatus','failureStage']) $(id).addEventListener('change',()=>{
-  state.catalog[id]=$(id).value;
-  if(id==='collection') {clearCatalogLocation();if(state.catalog.collection==='other')state.filters.kind='all';}
-  if(id==='year') {state.catalog.volume='';state.catalog.catalog='';}
-  if(id==='volume') state.catalog.catalog='';
-  state.page=1;clearTimeout(searchTimer);state.filters.q=$('query').value.trim();renderFilters();render();
-});
-if (!isDayPage&&!isCatalogPage) {
-  for (const [id, delta] of [['prevMonth', -1], ['nextMonth', 1]]) $(id).addEventListener('click', () => { state.month = shiftMonth(state.month, delta); render(); });
-  $('thisMonth').addEventListener('click', () => { state.month = beijingDay().slice(0, 7); render(); });
+function bindControls(){
+  $('filters').addEventListener('submit', (event) => { event.preventDefault(); applyFilters(); });
+  const scheduleSearch = () => {
+    clearTimeout(searchTimer);
+    if (!composingQuery) searchTimer = setTimeout(() => applyFilters({ preserveQuery: true }), 180);
+  };
+  // Do not overwrite an in-progress query: this preserves spaces, caret and IME composition.
+  $('query').addEventListener('compositionstart', () => { composingQuery = true; clearTimeout(searchTimer); });
+  $('query').addEventListener('compositionend', () => { composingQuery = false; scheduleSearch(); });
+  $('query').addEventListener('input', scheduleSearch);
+  for (const id of ['journal', 'category', 'kind']) $(id)?.addEventListener('change', applyFilters);
+  $('reset').addEventListener('click', () => { clearTimeout(searchTimer); state.filters = { journal: '', category: '', kind: 'candidate', q: '' }; state.page = 1;
+    if(isCatalogPage) {state.catalog.collection='issue';state.catalog.failureStatus='open';state.catalog.failureStage='';clearCatalogLocation();}renderFilters(); render(); });
+  $('reload').addEventListener('click', load);
+  if(isCatalogPage) for(const id of ['collection','year','volume','catalog','failureStatus','failureStage']) $(id).addEventListener('change',()=>{
+    state.catalog[id]=$(id).value;
+    if(id==='collection') {clearCatalogLocation();if(state.catalog.collection==='other')state.filters.kind='all';}
+    if(id==='year') {state.catalog.volume='';state.catalog.catalog='';}
+    if(id==='volume') state.catalog.catalog='';
+    state.page=1;clearTimeout(searchTimer);state.filters.q=$('query').value.trim();renderFilters();render();
+  });
+  if (!isDayPage&&!isCatalogPage) {
+    for (const [id, delta] of [['prevMonth', -1], ['nextMonth', 1]]) $(id).addEventListener('click', () => { state.month = shiftMonth(state.month, delta); render(); });
+    $('thisMonth').addEventListener('click', () => { state.month = beijingDay().slice(0, 7); render(); });
+  }
 }
-// Navigation must remain usable even while the first read is pending or fails.
-syncUrl();
+function bindPage(){
+  clearTimeout(searchTimer);
+  composingQuery=false;
+  for(const control of $('filters').elements)control.disabled=!state.data;
+  if(loadNote)$('filters').before(loadNote);
+  $('reload').disabled=loading;
+  bindControls();
+  syncUrl();
+}
+
+// Preserve one data load (including its decompression and validation) across
+// calendar, catalog and day views. Normal links still work in a new tab.
+function enableNavigation(){
+  const pages=new Map();
+  for(const template of document.head.querySelectorAll('template[data-view]')){
+    pages.set(template.dataset.view,{title:template.dataset.title,body:template.content});
+  }
+  if(!pages.size)return;
+  const initial=document.body.cloneNode(true);
+  for(const el of initial.querySelectorAll('script,noscript'))el.remove();
+  pages.set((document.body.dataset.page||'index')+'.html',{title:document.title,body:initial});
+  const base=new URL('./',location.href);
+  const view=url=>{
+    if(url.origin!==base.origin||!url.pathname.startsWith(base.pathname))return;
+    const name=url.pathname.slice(base.pathname.length)||'index.html';
+    if(pages.has(name))return name;
+  };
+  function navigate(name){
+    const page=pages.get(name);
+    const full=state.data?.preview?null:state.data;
+    const copy=page.body.cloneNode(true);
+    document.body.replaceChildren(...copy.childNodes);
+    if(name==='index.html')delete document.body.dataset.page;
+    else document.body.dataset.page=name.slice(0,-5);
+    document.title=page.title;
+    readLocation(full);
+    bindPage();
+    if(full){
+      renderStatus();renderFilters();render();
+      reportLoad(loading?'正在刷新文献…':'');
+    }else if(homepage&&homeFilter()){
+      showHomepage(homepage);
+    }else{
+      const message='正在后台加载其余文献，完成后会自动显示。';
+      $('listMeta').textContent=message;
+      reportLoad(message);
+    }
+    if(loadFailed)showReadError();
+    window.scrollTo(0,0);
+  }
+  document.addEventListener('click',event=>{
+    if(event.defaultPrevented||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
+    const link=event.target.closest('a[href]');
+    if(!link||link.target||link.hasAttribute('download')||link.getAttribute('href').startsWith('#'))return;
+    const url=new URL(link.href),name=view(url);
+    if(!name||url.hash)return;
+    event.preventDefault();
+    if(url.href!==location.href)history.pushState(null,'',url);
+    navigate(name);
+  });
+  window.addEventListener('popstate',()=>{
+    const name=view(new URL(location.href));
+    if(name&&!location.hash)navigate(name);
+  });
+}
+enableNavigation();
+bindPage();
 load();
 
 // Refresh local results automatically without triggering collection or translation.

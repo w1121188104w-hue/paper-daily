@@ -21,20 +21,6 @@ async function unpack(bytes){
   await import('./inflate.js');
   return JSON.parse(new TextDecoder().decode(globalThis.pako.ungzip(new Uint8Array(bytes))));
 }
-function provisional(index,response){
-  if(!index.first_batch)return;
-  const stamp=Date.parse(response.headers?.get('last-modified')),batch=index.first_batch;
-  if(!Number.isFinite(stamp)||stamp<Date.parse(batch.at)-1000)return;
-  const day=t=>new Date(t+8*3600000).toISOString().slice(0,10);
-  const old=day(Date.parse(batch.at)),newDay=day(stamp),counts=index.home.counts;
-  if(old!==newDay&&batch.research){
-    counts[old]-=batch.research;
-    if(!counts[old])delete counts[old];
-    counts[newDay]=(counts[newDay]||0)+batch.research;
-  }
-  const ids=new Set(batch.ids),at=new Date(stamp).toISOString();
-  return papers=>{for(const p of papers)if(ids.has(p.id)){p.first_seen_at=at;p.first_seen_date=newDay;}};
-}
 function checkMembership(index,papers,catalogs){
   const tally=new Map(index.journals.map(j=>[j.key,{papers:j.paper_count,catalogs:j.catalog_count}]));
   const ids=new Map(papers.map(p=>[p.id,p])),seen=new Set();
@@ -68,8 +54,6 @@ export async function loadWebsiteData({split=false,fetchImpl=fetch,signal,crypto
      new Set(journals.map(j=>j.key)).size!==journals.length||
      !/^[a-f0-9]{64}$/.test(rest?.sha256)||rest.file!=='library.'+rest.sha256+'.bin')
     throw Error('WEBSITE_INDEX_INVALID');
-  const calibrate=provisional(index,response);
-  calibrate?.(home.papers);
   const common={schema_version:1,initialized:true,delivery_mode:'static',publication:{version:index.version,revision:index.revision},
     snapshot_at:null,journals,runs:[],enrichment:{missing_abstracts:home.missing},
     quarantined:[],collection_activity:[],discovery_checks:[]};
@@ -81,7 +65,6 @@ export async function loadWebsiteData({split=false,fetchImpl=fetch,signal,crypto
   const sha=[...new Uint8Array(await cryptoImpl.subtle.digest('SHA-256',bytes))].map(x=>x.toString(16).padStart(2,'0')).join('');
   if(bytes.byteLength!==rest.bytes||sha!==rest.sha256)throw Error('WEBSITE_LIBRARY_INTEGRITY');
   const restData=await unpack(bytes);
-  calibrate?.(restData.papers);
   const papers=home.papers.concat(restData.papers),catalogs=restData.catalogs;
   checkMembership(index,papers,catalogs);
   const stopped=new Set(journals.filter(j=>j.collection_enabled===false).map(j=>j.key));
